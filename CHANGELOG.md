@@ -1,5 +1,36 @@
 # Changelog
 
+## v2.2.0
+
+### 新增
+
+- 新增 `standards/16-security.md`：认证与授权分离、逐次对象级权限校验、输入输出处理、CORS/CSRF 与安全响应头、上传与 SSRF、密码与密钥生命周期、最小权限。安全此前只以"日志不得记录 Token"的形式出现两次，属 L0 空缺。含可直接执行的默认配置基线表（令牌 TTL、JWT 算法白名单、Cookie 标记、CORS、请求体上限、上传上限、限流额度、HSTS/CSP）。
+- 新增 `standards/17-dependencies-supply-chain.md`：锁文件必须入库、CI 用锁文件安装、新增依赖四项准入、镜像源固定、SBOM、按 CVSS 分档的 CVE 修复时限。明确"版本区间只表达兼容意图，真实版本由锁文件决定"。
+- 新增 `standards/18-cicd-release.md`：流水线五阶段与门禁映射、不可变制品、语义化版本与不可变 tag、发布与回滚、数据库迁移 expand/contract 三次发布法、Feature Flag 生命周期与清理期限。
+- 新增 `standards/19-performance.md`：默认延迟预算（单条读 p95 ≤ 200 ms、列表 ≤ 300 ms、写 ≤ 500 ms、LCP ≤ 2.5 s）、分页与查询纪律、N+1 与索引、外部调用超时与有限重试、缓存四要素、容量基线。
+- 新增 `standards/20-accessibility-i18n.md`：WCAG 2.2 AA 基线（键盘可达、焦点可见、对比度 4.5:1、reduced motion、表单标签）、文案走 i18n 资源、`error.message` 不承载用户文案而由前端按 code 映射、UTC + ISO 8601 与 locale 格式化分工、CJK 排版。与 `13-ui-design-system.md` 互补而不重叠。
+- 新增 `standards/21-data-governance.md`：数据四级分类（L1 公开 / L2 内部 / L3 敏感 PII / L4 受限）、PII 清单与 `docs/data-inventory.md`、留存与删除的派生存储处理、日志与错误体脱敏对照、加密备份与季度恢复演练、导出与三方共享。
+- 新增 `standards/22-adr-exceptions.md`：ADR 触发条件、`docs/adr/NNNN-slug.md` 命名与四种状态、与 `AGENTS.md` 的分工、规范例外登记表与季度复核。回应此前 5 处"例外须写明理由"但无载体的问题。
+- 新增 `templates/security/{fastapi,spring,edge}/`：两套参考实现与边缘配置，落实 `16` 的默认基线——Request ID 中间件、安全响应头、CSP、CORS 校验、JWT 固定算法与必需声明、对象级权限、限流 429 契约、上传内容嗅探、SSRF 出站校验、统一错误契约。
+- 新增 `templates/ci/github-actions.yml`：与 `18` 五阶段对应的流水线，含锁文件校验、迁移可执行性、真实启动后 `/ready` 探活、smoke、Playwright、依赖漏洞扫描与 SBOM。
+- 新增 `checklists/security-review.md`（26 项）、`checklists/production-readiness.md`（24 项）。
+- 新增 `templates/adr.md`、`templates/Makefile`（`make check` 参考实现）。
+
+### 修订
+
+- 修订 `standards/04-api.md`：新增错误码目录（`<领域>_<原因>`，语义不得变更，登记于 `docs/error-codes.md`）、422 与 409 的 `details` 固定形状、`Idempotency-Key` 幂等约定、`If-Match` 并发控制与 412、`page_size` 默认 20 上限 100（超限返回 400，不静默截断）、游标分页、`sort` 与过滤约定、429 + `Retry-After`。
+- 修订 `standards/06-logging-observability.md`：日志级别语义（`INFO` 不得含请求体与响应体）、生产默认 `INFO`、错误日志不采样、留存至少 30 天（审计类 180 天）、RED 指标与标签基数限制、W3C Trace Context、`/health`（存活，不查依赖）与 `/ready`（可用，查依赖）语义分离。`15-web-frontend.md` 的 `/api/v1/health` 与 Compose healthcheck 因此有了明确语义。
+- 修订 `standards/09-testing-verification.md`：单元/集成/端到端三层与各层 mock 边界、测试数据独立且可注入、flaky 24 小时隔离一周修复且**禁止重跑掩盖**、按风险设覆盖率口径（金额/权限/状态机/外部适配 ≥ 80%，不设全局数字）、`check`/`smoke`/`e2e` 命令矩阵。
+- 修订 `standards/10-code-quality.md`：`pyright` 默认由 `basic` 提升为 `standard`，核心域加文件级 `strict`；`ruff` 规则集在 `E,F,I,UP,B` 基础上增加 `S,ASYNC,RUF,SIM` 并要求逐条理由豁免；`make check` 增加 `ruff format --check`；给出门禁五条契约（非破坏性、可重复、可离线、失败非零、先静态后测试）；补复杂度与文件规模阈值。
+- 修订 `templates/AGENTS.md`：补占位符结构与「规范例外」登记表。
+- 修订 `checklists/release.md`：5 项 → 20 项，分代码与门禁、变更与版本、数据库与配置、验证证据、回滚与观察五组。
+
+### 配套动作
+
+- 三个 Starter 按新的 `10-code-quality.md` 基线更新 `pyproject.toml` / `build.gradle`，并增加 `.github/workflows/ci.yml` 与 `Makefile`。
+- `benyan-fastapi-starter` 补 `uv.lock`，CI 改用锁文件安装。
+- `pyright` 由 `basic` 提到 `standard` 会暴露既有类型问题，按模块分批推进；降级须写 ADR，不得整体关闭类型检查。
+
 ## v2.0.0
 
 - 将 AI 研发协作制度从 Engineering Standard 中彻底拆出；删除 `standards/12-ai-collaboration.md`，本仓库不再定义 Orchestrator / Worker / Independent Verifier、Task Board、RC、handoff、PASS 权限或 Agent failover。
