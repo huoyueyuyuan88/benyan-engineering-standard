@@ -1,0 +1,157 @@
+# CI 参考实现：五个阶段，任一失败即阻断。
+#
+# 落实 standards/18-cicd-release.md 的阶段定义，与 standards/10-code-quality.md
+# 的 `make check` 契约配套使用。
+#
+# 使用前需调整：
+#   1. 工具版本按组织要求钉到 commit SHA（本文件为可读性使用了 tag）
+#   2. e2e 阶段按项目实际（web/ 目录是否存在）启用或删除
+#   3. 若有镜像仓库，替换 build 阶段中的 docker 构建与推送凭据
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # 阶段 1：静态检查（对应 make check 的前半段）
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: 安装依赖（必须用锁文件）
+        run: uv sync --frozen --extra dev
+      - name: 格式检查
+        run: uv run ruff format --check .
+      - name: lint
+        run: uv run ruff check .
+      - name: 类型检查
+        run: uv run pyright
+
+  # 阶段 2：单元与集成测试（含迁移可执行性）
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16            # 主版本与 Profile 基线一致，禁止 latest
+        env:
+          POSTGRES_USER: benyan
+          POSTGRES_PASSWORD: benyan_ci
+          POSTGRES_DB: benyan_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U benyan"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      APP_ENV: test
+      DATABASE_URL: postgresql+asyncpg://benyan:benyan_ci@localhost:5432/benyan_test
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --extra dev
+      - name: 迁移可执行性
+        run: uv run alembic upgrade head
+      - name: 测试（含覆盖率，不设全局门槛但输出趋势）
+        run: uv run pytest -q --cov=app --cov-report=term-missing
+
+  # 阶段 3 + 4：构建并真实启动，从 HTTP 边界验证
+  build-and-smoke:
+    runs-on: ubuntu-latest
+    needs: [static, test]
+    steps:
+      - uses: actions/checkout@v5
+      - name: 构建并启动完整应用
+        run: docker compose up -d --build
+      - name: 等待 ready（不是 health）
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8000/ready > /dev/null; then
+              echo "ready after ${i}s"; exit 0
+            fi
+            sleep 1
+          done
+          echo "app 未在 60s 内 ready"
+          docker compose logs --tail=200
+          exit 1
+      - name: 检查健康端点契约
+        run: |
+          curl -fsS -o /dev/null -w "%{http_code}\n" http://localhost:8000/health
+          curl -fsS -o /dev/null -w "%{http_code}\n" http://localhost:8000/api/v1/health
+      - name: smoke
+        run: make smoke
+      - name: 失败时导出日志
+        if: failure()
+        run: docker compose logs --tail=500
+      - name: 清理
+        if: always()
+        run: docker compose down -v
+
+  # 阶段 4b：端到端（仅 Web 项目）
+  e2e:
+    runs-on: ubuntu-latest
+    needs: [static, test]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: docker compose up -d --build
+      - name: 安装前端依赖（必须用锁文件）
+        run: cd web && npm ci
+      - name: Playwright
+        run: cd web && npx playwright test
+      - name: 失败时留存报告与截图
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: web/playwright-report/
+          retention-days: 7
+      - name: 清理
+        if: always()
+        run: docker compose down -v
+
+  # 阶段 5：安全与制品
+  security:
+    runs-on: ubuntu-latest
+    needs: [static]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --extra dev
+      - name: 依赖漏洞扫描（高危阻断）
+        run: |
+          uv export --frozen --no-dev --format requirements-txt > /tmp/req.txt
+          uvx pip-audit -r /tmp/req.txt --desc --strict
+      - name: Secret 扫描
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: 生成 SBOM
+        run: uvx cyclonedx-py environment --output sbom.json
+      - name: 保存 SBOM（随制品保留）
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom.json
+          retention-days: 90
